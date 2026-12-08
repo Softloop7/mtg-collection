@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MTG Collection</title>
+</head>
+<body>
+<h1>MTG Collection</h1>
+<p>The app is under construction. Data status:</p>
+<pre id="meta">Loading…</pre>
+<script>
+fetch("data/meta.json").then(r => r.json()).then(m => {
+  document.getElementById("meta").textContent = JSON.stringify(m.counts, null, 2) + "\nBuilt " + m.built;
+}).catch(e => { document.getElementById("meta").textContent = "No data yet: " + e; });
+</script>
+</body>
+</html>
