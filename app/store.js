@@ -112,6 +112,36 @@ const Store = (() => {
     changed();
   }
 
+  // Move many entries at once: [[key, n, toPlace]]. Returns an undo list for moveMany.
+  function moveMany(moves) {
+    const undo = [];
+    for (const [key, n0, toPlace] of moves) {
+      const e = state.entries[key];
+      if (!e || n0 <= 0 || toPlace === e.l) continue;
+      const n = Math.min(n0, e.q);
+      add(e.p, e.f, e.l, -n, e.c);
+      const back = add(e.p, e.f, toPlace, n, e.c);
+      undo.push([back, n, e.l]);
+    }
+    changed();
+    return undo;
+  }
+
+  // Remove n copies of a printing+finish, from `prefer` place first, then
+  // from whichever places hold the most.
+  function removeCopies(p, f, n, prefer) {
+    const holders = Object.entries(state.entries)
+      .filter(([, e]) => e.p === p && e.f === f && e.q > 0)
+      .sort((a, b) => (b[1].l === prefer) - (a[1].l === prefer) || b[1].q - a[1].q);
+    for (const [, e] of holders) {
+      if (n <= 0) break;
+      const k = Math.min(n, e.q);
+      add(e.p, e.f, e.l, -k, e.c);
+      n -= k;
+    }
+    changed();
+  }
+
   function addPlace(name, kind) {
     const id = "pl_" + now().toString(36) + Math.random().toString(36).slice(2, 6);
     state.places[id] = { name, kind, t: now() };
@@ -295,7 +325,7 @@ const Store = (() => {
   })();
 
   return {
-    load, addMany, setQty, move, addPlace, updatePlace, entries, places, merge,
+    load, addMany, setQty, move, moveMany, removeCopies, addPlace, updatePlace, entries, places, merge,
     get state() { return state; }, get dirty() { return dirty; },
     onChange: (fn) => listeners.add(fn), changed, UNSORTED, Sync, kvGet, kvSet, entryKey,
   };

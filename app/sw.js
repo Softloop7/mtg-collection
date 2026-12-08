@@ -2,7 +2,7 @@
 // requested with ?v=<data version> and served cache-first, so each weekly data
 // build is downloaded once. meta.json is network-first so new data is noticed.
 // Card images are cached as they are viewed.
-const SHELL = "shell-v1";
+const SHELL = "shell-v2";
 const DATA = "data";
 const IMAGES = "images";
 const SHELL_FILES = ["./", "index.html", "styles.css", "store.js", "app.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];

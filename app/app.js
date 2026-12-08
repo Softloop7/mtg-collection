@@ -29,6 +29,13 @@ async function loadData() {
   printings.forEach((p, i) => { D.printingIndex.set(p[P.ID], i); D.printingsOfCard[p[P.CARD]].push(i); });
   D.printingsOfCard.forEach((list) => list.sort((a, b) => (printings[b][P.DATE] || "").localeCompare(printings[a][P.DATE] || "")));
   D.nameKey = cards.map((c) => fold(c.n));
+  D.printingsOfSet = new Map();
+  printings.forEach((p, i) => { const l = D.printingsOfSet.get(p[P.SET]); l ? l.push(i) : D.printingsOfSet.set(p[P.SET], [i]); });
+  const numKey = (n) => [parseInt(n, 10) || 0, n];
+  for (const list of D.printingsOfSet.values()) list.sort((a, b) => {
+    const [x, xs] = numKey(printings[a][P.NUM]), [y, ys] = numKey(printings[b][P.NUM]);
+    return x - y || xs.localeCompare(ys);
+  });
   if (navigator.serviceWorker && navigator.serviceWorker.controller) {
     navigator.serviceWorker.controller.postMessage({ type: "prune-data", version: meta.version });
   }
@@ -107,8 +114,8 @@ const prefs = {
   get(k, d) { try { return JSON.parse(localStorage.getItem("pref." + k)) ?? d; } catch { return d; } },
   set(k, v) { localStorage.setItem("pref." + k, JSON.stringify(v)); },
 };
-function placeOptions(selected, { includeAll = false, includeNew = false } = {}) {
-  const pls = Store.places().sort((a, b) => (a[0] === Store.UNSORTED ? -1 : b[0] === Store.UNSORTED ? 1 : a[1].name.localeCompare(b[1].name)));
+function placeOptions(selected, { includeAll = false, includeNew = false, exclude = null } = {}) {
+  const pls = Store.places().filter(([id]) => !(exclude && exclude.has(id))).sort((a, b) => (a[0] === Store.UNSORTED ? -1 : b[0] === Store.UNSORTED ? 1 : a[1].name.localeCompare(b[1].name)));
   return (includeAll ? `<option value="">All places</option>` : "") +
     pls.map(([id, p]) => `<option value="${esc(id)}" ${id === selected ? "selected" : ""}>${esc(p.name)}</option>`).join("") +
     (includeNew ? `<option value="__new">+ New place…</option>` : "");
@@ -306,7 +313,8 @@ function viewCard(ci) {
           <span class="main"><span class="name">${esc(setName(pr[P.SET]))} #${esc(pr[P.NUM])}</span>
           <span class="sub wrap">${FINISH_LABEL[e.f]}${e.f !== "n" ? " ✨" : ""} · ${esc(pl.name)}
             · <select class="cond" data-key="${esc(key)}" aria-label="Condition">${CONDITIONS.map((x) => `<option value="${x}" ${x === e.c ? "selected" : ""}>${x || "Condition"}</option>`).join("")}</select></span></span>
-          <span class="stepper"><button data-key="${esc(key)}" data-d="-1">−</button><b>${e.q}</b><button data-key="${esc(key)}" data-d="1">+</button></span></li>`;
+          <span class="stepper"><button data-key="${esc(key)}" data-d="-1">−</button><b>${e.q}</b><button data-key="${esc(key)}" data-d="1">+</button></span>
+          <button class="link" data-move="${esc(key)}">Move</button></li>`;
       }).join("")}</ul>` : ""}
       <h2>Add a printing</h2>
       <div class="bar"><label class="grow">to <select id="cplace">${placeOptions(place, { includeNew: true })}</select></label></div>
@@ -324,6 +332,7 @@ function viewCard(ci) {
       Store.setQty(b.dataset.key, e.q + +b.dataset.d);
       render();
     }));
+    view().querySelectorAll("[data-move]").forEach((b) => (b.onclick = () => moveDialog([b.dataset.move], render)));
     view().querySelectorAll("select.cond").forEach((s) => (s.onchange = () => {
       const e = Store.state.entries[s.dataset.key];
       Store.move(s.dataset.key, e.q, e.l, s.value);
@@ -460,9 +469,9 @@ function viewPlaces() {
   view().innerHTML = `
     <div class="bar"><button id="newplace" class="primary">New binder, deck or box</button></div>
     <ul class="rows">${pls.map(([id, pl]) => `<li class="row">
-      <a class="main" href="#/collection" data-place="${esc(id)}"><span class="name">${esc(pl.name)}</span><span class="sub">${KIND[pl.kind] || pl.kind} · ${counts[id] || 0} cards</span></a>
+      <a class="main" href="#/place/${encodeURIComponent(id)}"><span class="name">${esc(pl.name)}</span><span class="sub">${KIND[pl.kind] || pl.kind} · ${counts[id] || 0} cards</span></a>
       ${id === Store.UNSORTED ? "" : `<button class="link" data-rename="${esc(id)}">Rename</button>${counts[id] ? "" : `<button class="link danger" data-del="${esc(id)}">Delete</button>`}`}</li>`).join("")}</ul>
-    <p class="pad-x muted small">Moving cards between places is coming in the next step.</p>`;
+    <p class="pad-x muted small">Open a place to see its cards and move them somewhere else.</p>`;
   $("#newplace").onclick = () => {
     const name = prompt("Name:");
     if (!name || !name.trim()) return;
@@ -470,10 +479,6 @@ function viewPlaces() {
     Store.addPlace(name.trim(), KIND[kind] ? kind : "binder");
     viewPlaces();
   };
-  view().querySelectorAll("[data-place]").forEach((a) => (a.onclick = () => {
-    const st = prefs.get("coll", {});
-    prefs.set("coll", { ...st, place: a.dataset.place });
-  }));
   view().querySelectorAll("[data-rename]").forEach((b) => (b.onclick = () => {
     const pl = Store.state.places[b.dataset.rename];
     const name = prompt("New name:", pl.name);
@@ -482,6 +487,219 @@ function viewPlaces() {
   view().querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => {
     if (confirm("Delete this empty place?")) { Store.updatePlace(b.dataset.del, { deleted: true }); viewPlaces(); }
   }));
+}
+
+// ---- Moving cards ----------------------------------------------------------
+// keys: entry keys to move. With one key you choose how many; with several,
+// every copy of each moves.
+function moveDialog(keys, after) {
+  const es = keys.map((k) => [k, Store.state.entries[k]]).filter(([, e]) => e && e.q > 0);
+  if (!es.length) return;
+  const from = new Set(es.map(([, e]) => e.l));
+  const single = es.length === 1 ? es[0][1] : null;
+  const total = es.reduce((n, [, e]) => n + e.q, 0);
+  const dlg = document.createElement("dialog");
+  dlg.className = "sheet";
+  const lastTo = prefs.get("moveTo", Store.UNSORTED);
+  const label = single ? esc(D.cards[D.printings[D.printingIndex.get(single.p)][P.CARD]].n) : `${es.length} cards (${total} copies)`;
+  dlg.innerHTML = `<form method="dialog">
+    <h2>Move ${label}</h2>
+    ${single && single.q > 1 ? `<label>How many <span class="stepper"><button type="button" data-d="-1">−</button><b id="mvn">${single.q}</b><button type="button" data-d="1">+</button></span> of ${single.q}</label>` : ""}
+    <label>To <select id="mvto">${placeOptions(lastTo, { includeNew: true, exclude: from.size === 1 ? from : null })}</select></label>
+    <div class="bar end"><button value="cancel">Cancel</button><button value="ok" class="primary" id="mvok">Move</button></div>
+  </form>`;
+  document.body.appendChild(dlg);
+  let n = single ? single.q : 0;
+  dlg.querySelectorAll("[data-d]").forEach((b) => (b.onclick = () => {
+    n = Math.max(1, Math.min(single.q, n + +b.dataset.d));
+    dlg.querySelector("#mvn").textContent = n;
+  }));
+  const sel = dlg.querySelector("#mvto");
+  sel.onchange = () => {
+    if (sel.value !== "__new") return;
+    const id = askNewPlace();
+    sel.innerHTML = placeOptions(id || lastTo, { includeNew: true, exclude: from.size === 1 ? from : null });
+  };
+  dlg.addEventListener("close", () => {
+    const to = sel.value;
+    dlg.remove();
+    if (dlg.returnValue !== "ok" || !to || to === "__new") return;
+    prefs.set("moveTo", to);
+    const undo = Store.moveMany(es.map(([k, e]) => [k, single ? n : e.q, to]));
+    const moved = single ? n : total;
+    toast(`Moved ${moved} to ${Store.state.places[to].name}`, "Undo", () => { Store.moveMany(undo); after && after(); });
+    after && after();
+  });
+  dlg.showModal();
+}
+
+// One place: its cards, with select-and-move.
+function viewPlace(id) {
+  const pl = Store.state.places[id];
+  if (!pl || pl.deleted) { location.hash = "#/locations"; return; }
+  setTitle(pl.name, "locations");
+  const selected = new Set();
+  let q = "";
+  view().innerHTML = `
+    <div class="bar"><input id="plq" type="search" placeholder="Filter by name"></div>
+    <div class="bar">
+      <button id="plall">Select all</button>
+      <button id="plmove" class="primary" disabled>Move selected</button>
+      <a class="link-btn" href="#/collection" id="plcoll">Sort &amp; filter in Collection</a>
+    </div>
+    <p id="plstats" class="muted pad-x small"></p>
+    <ul id="pllist" class="rows"></ul>`;
+  const visible = () => Store.entries()
+    .filter(([, e]) => e.l === id)
+    .map(([k, e]) => ({ k, e, pr: D.printings[D.printingIndex.get(e.p)] }))
+    .filter((x) => x.pr && (!q || D.nameKey[x.pr[P.CARD]].includes(q)))
+    .sort((a, b) => D.cards[a.pr[P.CARD]].n.localeCompare(D.cards[b.pr[P.CARD]].n));
+  const render = () => {
+    const rows = visible();
+    for (const k of [...selected]) if (!Store.state.entries[k] || Store.state.entries[k].q === 0 || Store.state.entries[k].l !== id) selected.delete(k);
+    $("#plstats").textContent = `${rows.reduce((n, x) => n + x.e.q, 0)} copies` + (selected.size ? ` · ${selected.size} selected` : "");
+    $("#plmove").disabled = !selected.size;
+    $("#plmove").textContent = selected.size ? `Move ${selected.size} selected` : "Move selected";
+    $("#pllist").innerHTML = rows.map(({ k, e, pr }) => {
+      const c = D.cards[pr[P.CARD]];
+      return `<li class="row">
+        <input type="checkbox" class="sel" data-key="${esc(k)}" ${selected.has(k) ? "checked" : ""} aria-label="Select">
+        <span class="qty">${e.q}</span>
+        <a class="main" href="#/card/${pr[P.CARD]}"><span class="name">${esc(c.n)}${e.f !== "n" ? ' <span class="foil">✨</span>' : ""}</span>
+          <span class="sub">${pr[P.SET].toUpperCase()} #${esc(pr[P.NUM])}${e.c ? " · " + esc(e.c) : ""}</span></a>
+        <button class="link" data-move="${esc(k)}">Move</button></li>`;
+    }).join("") || `<li class="empty">Nothing here.</li>`;
+    view().querySelectorAll(".sel").forEach((cb) => (cb.onchange = () => {
+      cb.checked ? selected.add(cb.dataset.key) : selected.delete(cb.dataset.key);
+      render();
+    }));
+    view().querySelectorAll("[data-move]").forEach((b) => (b.onclick = () => moveDialog([b.dataset.move], render)));
+  };
+  $("#plq").oninput = (e) => { q = fold(e.target.value.trim()); render(); };
+  $("#plall").onclick = () => {
+    const rows = visible();
+    const all = rows.every((x) => selected.has(x.k));
+    rows.forEach((x) => (all ? selected.delete(x.k) : selected.add(x.k)));
+    $("#plall").textContent = all ? "Select all" : "Select none";
+    render();
+  };
+  $("#plmove").onclick = () => moveDialog([...selected], () => { selected.clear(); render(); });
+  $("#plcoll").onclick = () => prefs.set("coll", { ...prefs.get("coll", {}), place: id });
+  render();
+  return render;
+}
+
+// ---- Set checklists --------------------------------------------------------
+const SET_GROUPS = [
+  ["main", "Main sets", (t) => ["expansion", "core", "draft_innovation"].includes(t)],
+  ["commander", "Commander", (t) => t === "commander"],
+  ["masters", "Masters & remasters", (t) => ["masters", "eternal", "masterpiece", "from_the_vault", "spellbook", "premium_deck", "arsenal"].includes(t)],
+  ["sld", "Secret Lair & promos", (t) => ["box", "promo"].includes(t)],
+  ["all", "All", () => true],
+];
+// copies owned per printing (all places), split by finish
+function ownedByPrinting() {
+  const m = new Map();
+  for (const [, e] of Store.entries()) {
+    let o = m.get(e.p);
+    if (!o) m.set(e.p, (o = { n: 0, f: 0, e: 0 }));
+    o[e.f] += e.q;
+  }
+  return m;
+}
+
+function viewSets() {
+  setTitle("Set checklists", "sets");
+  const st = prefs.get("sets", { q: "", group: "main" });
+  view().innerHTML = `
+    <div class="bar"><input id="sq" type="search" placeholder="Set name or code" value="${esc(st.q)}"></div>
+    <div class="bar chips">${SET_GROUPS.map(([k, l]) => `<button class="chip ${st.group === k ? "on" : ""}" data-g="${k}">${l}</button>`).join("")}</div>
+    <ul id="slist" class="rows"></ul>`;
+  const owned = ownedByPrinting();
+  const render = () => {
+    prefs.set("sets", st);
+    const test = SET_GROUPS.find((g) => g[0] === st.group)[2];
+    const q = fold(st.q.trim());
+    const res = D.sets.filter((s) => (q ? fold(s.name).includes(q) || s.code === q : test(s.type)));
+    $("#slist").innerHTML = res.slice(0, 300).map((s) => {
+      const list = D.printingsOfSet.get(s.code) || [];
+      const have = list.filter((pi) => owned.has(D.printings[pi][P.ID])).length;
+      const pct = list.length ? Math.round((100 * have) / list.length) : 0;
+      return `<li><a class="row" href="#/set/${encodeURIComponent(s.code)}">
+        ${s.icon ? `<img class="seticon" src="${esc(s.icon)}" alt="" loading="lazy">` : `<span class="seticon"></span>`}
+        <span class="main"><span class="name">${esc(s.name)}</span>
+        <span class="sub">${s.code.toUpperCase()} · ${esc((s.date || "").slice(0, 4))}${have ? ` · <b>${have}/${list.length}</b>` : ` · ${list.length} cards`}</span>
+        ${have ? `<span class="progress"><i style="width:${pct}%"></i></span>` : ""}</span></a></li>`;
+    }).join("") || `<li class="empty">No sets match.</li>`;
+  };
+  $("#sq").oninput = (e) => { st.q = e.target.value; render(); };
+  view().querySelectorAll(".chip").forEach((b) => (b.onclick = () => {
+    st.group = b.dataset.g;
+    view().querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === b));
+    render();
+  }));
+  render();
+}
+
+function viewSet(code) {
+  const set = D.setByCode.get(code);
+  if (!set) { location.hash = "#/sets"; return; }
+  setTitle(set.name, "sets");
+  const st = prefs.get("setView", { show: "all", rarity: "" });
+  view().innerHTML = `
+    <div class="bar">
+      <label class="grow">Count into <select id="splace">${placeOptions(prefs.get("addPlace", Store.UNSORTED), { includeNew: true })}</select></label>
+    </div>
+    <div class="bar chips">
+      ${[["all", "All"], ["missing", "Missing"], ["owned", "Owned"]].map(([k, l]) => `<button class="chip show ${st.show === k ? "on" : ""}" data-s="${k}">${l}</button>`).join("")}
+      <select id="srar"><option value="">Any rarity</option>${[["c", "Common"], ["u", "Uncommon"], ["r", "Rare"], ["m", "Mythic"]].map(([k, l]) => `<option value="${k}" ${st.rarity === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+    </div>
+    <div class="pad-x"><p id="sstats" class="small"></p><span class="progress big"><i id="sbar"></i></span></div>
+    <ul id="setlist" class="rows checklist"></ul>`;
+  bindPlaceSelect($("#splace"), (id) => prefs.set("addPlace", id));
+  const all = D.printingsOfSet.get(code) || [];
+  const render = () => {
+    prefs.set("setView", st);
+    const owned = ownedByPrinting();
+    const have = all.filter((pi) => owned.has(D.printings[pi][P.ID])).length;
+    $("#sstats").innerHTML = `<b>${have}</b> of ${all.length} cards (${all.length ? Math.round((100 * have) / all.length) : 0}%) · ${all.reduce((n, pi) => { const o = owned.get(D.printings[pi][P.ID]); return n + (o ? o.n + o.f + o.e : 0); }, 0)} copies`;
+    $("#sbar").style.width = (all.length ? (100 * have) / all.length : 0) + "%";
+    const rows = all.filter((pi) => {
+      const pr = D.printings[pi];
+      const o = owned.get(pr[P.ID]);
+      if (st.show === "missing" && o) return false;
+      if (st.show === "owned" && !o) return false;
+      if (st.rarity && pr[P.RARITY] !== st.rarity) return false;
+      return true;
+    });
+    $("#setlist").innerHTML = rows.map((pi) => {
+      const pr = D.printings[pi];
+      const c = D.cards[pr[P.CARD]];
+      const o = owned.get(pr[P.ID]) || { n: 0, f: 0, e: 0 };
+      const steppers = [...pr[P.FIN]].map((f) => `<span class="mini ${f}" title="${FINISH_LABEL[f]}">
+        <button data-pi="${pi}" data-f="${f}" data-d="-1" ${o[f] ? "" : "disabled"}>−</button><b class="${o[f] ? "" : "zero"}">${o[f]}</b><button data-pi="${pi}" data-f="${f}" data-d="1">+</button>
+        <small>${f === "n" ? "" : f === "f" ? "foil" : "etched"}</small></span>`).join("");
+      return `<li class="row ${o.n + o.f + o.e ? "have" : ""}">
+        <span class="num">${esc(pr[P.NUM])}</span>
+        <a class="main" href="#/card/${pr[P.CARD]}"><span class="name">${esc(c.n)}</span><span class="sub"><i class="rar r-${pr[P.RARITY]}"></i>${esc(c.t)}</span></a>
+        <span class="steppers">${steppers}</span></li>`;
+    }).join("") || `<li class="empty">Nothing to show.</li>`;
+    $("#setlist").querySelectorAll("button[data-pi]").forEach((b) => (b.onclick = () => {
+      const pr = D.printings[+b.dataset.pi];
+      const place = prefs.get("addPlace", Store.UNSORTED);
+      if (+b.dataset.d > 0) Store.addMany([{ p: pr[P.ID], f: b.dataset.f, l: place, n: 1 }]);
+      else Store.removeCopies(pr[P.ID], b.dataset.f, 1, place);
+      render();
+    }));
+  };
+  view().querySelectorAll(".chip.show").forEach((b) => (b.onclick = () => {
+    st.show = b.dataset.s;
+    view().querySelectorAll(".chip.show").forEach((x) => x.classList.toggle("on", x === b));
+    render();
+  }));
+  $("#srar").onchange = (e) => { st.rarity = e.target.value; render(); };
+  render();
+  return render;
 }
 
 function viewSettings() {
@@ -542,6 +760,9 @@ function route() {
     case "product": viewProduct(decodeURIComponent(arg || "")); break;
     case "card": rerender = viewCard(+arg); break;
     case "locations": viewPlaces(); break;
+    case "place": rerender = viewPlace(decodeURIComponent(arg || "")); break;
+    case "sets": viewSets(); break;
+    case "set": rerender = viewSet(decodeURIComponent(arg || "")); break;
     case "settings": viewSettings(); break;
     default: rerender = viewCollection();
   }
