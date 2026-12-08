@@ -1,0 +1,78 @@
+import json, base64, subprocess, time, sys
+from playwright.sync_api import sync_playwright
+srv = subprocess.Popen(["python3","-m","http.server","8765","-d","/tmp/serve"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+time.sleep(1)
+remote = {"sha": None, "content": None}
+puts = []
+def gh_route(route):
+    req = route.request
+    if req.method == "GET":
+        if remote["content"] is None:
+            return route.fulfill(status=404, body="{}")
+        return route.fulfill(status=200, content_type="application/json", body=json.dumps({"sha": remote["sha"], "content": base64.b64encode(remote["content"].encode()).decode()}))
+    body = json.loads(req.post_data)
+    remote["content"] = base64.b64decode(body["content"]).decode(); remote["sha"] = "sha%d" % len(puts)
+    puts.append(body)
+    return route.fulfill(status=200, content_type="application/json", body="{}")
+errors=[]
+try:
+  with sync_playwright() as p:
+    b = p.chromium.launch(executable_path="/usr/bin/google-chrome")
+    ctx = b.new_context(viewport={"width":390,"height":844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    ctx.route("https://api.github.com/**", gh_route)
+    ctx.route("https://cards.scryfall.io/**", lambda r: r.fulfill(status=404, body=""))
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: m.type=="error" and errors.append(m.text))
+    pg.on("dialog", lambda d: d.accept())
+    pg.goto("http://localhost:8765/#/collection"); pg.wait_for_selector("#clist")
+    assert "Nothing here yet" in pg.inner_text("#clist")
+    # Products -> commander precon
+    pg.click("#tabs a[data-tab=products]"); pg.wait_for_selector("#plist .row")
+    print("products:", pg.inner_text("#plist"))
+    pg.click("text=Lorehold Legacies"); pg.wait_for_selector("#padd")
+    pg.screenshot(path="/tmp/tests/s_product.png")
+    pg.click("#padd"); pg.wait_for_selector("#toast:not([hidden])")
+    print("toast:", pg.inner_text("#toast"))
+    pg.click("#tabs a[data-tab=collection]"); pg.wait_for_selector("#clist .row")
+    print("stats:", pg.inner_text("#cstats"))
+    # Quick add Path to Exile twice
+    pg.click("#tabs a[data-tab=add]"); pg.fill("#aq", "path"); pg.wait_for_selector("#alist .plus")
+    pg.click("#alist .plus"); pg.click("#alist .plus")
+    print("add list:", pg.inner_text("#alist li"))
+    pg.screenshot(path="/tmp/tests/s_add.png")
+    pg.click("#alist .main"); pg.wait_for_selector(".card-head")
+    btns = pg.query_selector_all(".add-fin.f"); btns[-1].click()
+    pg.wait_for_timeout(200)
+    print("card owned:", pg.inner_text(".owned"))
+    pg.select_option("select.cond >> nth=0", "LP"); pg.wait_for_timeout(100)
+    pg.screenshot(path="/tmp/tests/s_card.png", full_page=True)
+    # Collection sorting/filtering
+    pg.click("#tabs a[data-tab=collection]"); pg.select_option("#csort","qty"); pg.wait_for_timeout(100)
+    print("top row:", pg.inner_text("#clist li >> nth=0").replace("\n"," | "))
+    pg.click(".pipchip[data-c=W]"); pg.wait_for_timeout(100); print("white:", pg.inner_text("#cstats"))
+    pg.click(".pipchip[data-c=W]")
+    pg.screenshot(path="/tmp/tests/s_collection.png")
+    # Sync
+    pg.click("#tabs a[data-tab=settings]"); pg.fill("#stoken","github_pat_test"); pg.click("#ssave")
+    pg.wait_for_function("document.querySelector('#sync-badge').textContent.includes('Synced')", timeout=10000)
+    print("puts:", len(puts)); doc=json.loads(remote["content"]); print("remote entries:", len(doc["entries"]), "places:", [v["name"] for v in doc["places"].values()])
+    pg.screenshot(path="/tmp/tests/s_settings.png")
+    # Another device edits remotely: add a new entry with newer time
+    k=list(doc["entries"])[0]; doc["entries"][k]["q"]=7; doc["entries"][k]["t"]=int(time.time()*1000)+60000
+    remote["content"]=json.dumps(doc); remote["sha"]="other"
+    pg.evaluate("Store.Sync.run()"); pg.wait_for_timeout(1500)
+    print("local after pull:", pg.evaluate(f"Store.state.entries[{json.dumps(k)}].q"))
+    # Offline reload
+    pg.goto("http://localhost:8765/#/collection"); pg.reload(); pg.wait_for_selector("#clist .row"); pg.wait_for_timeout(800)
+    ctx.set_offline(True)
+    pg.reload(); pg.wait_for_selector("#clist .row", timeout=10000)
+    print("offline stats:", pg.inner_text("#cstats"), "| badge:", pg.inner_text("#sync-badge"))
+    pg.click("#tabs a[data-tab=add]"); pg.fill("#aq","sol"); pg.wait_for_selector("#alist .plus"); pg.click("#alist .plus")
+    pg.wait_for_timeout(300); print("offline badge:", pg.inner_text("#sync-badge"))
+    n=len(puts); ctx.set_offline(False); pg.evaluate("window.dispatchEvent(new Event('online'))"); pg.wait_for_timeout(2500)
+    print("puts after reconnect:", len(puts)-n)
+    b.close()
+finally:
+    srv.kill()
+print("ERRORS:", errors)

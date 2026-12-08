@@ -177,7 +177,7 @@ def build_products(decks, by_id: dict) -> tuple[list, dict]:
         stats["decks"] += 1
         stats["by_type"][d.get("type", "")] += 1
         lines = []
-        for board_key, board in (("commander", "c"), ("displayCommander", "c"), ("mainBoard", "m"), ("sideBoard", "s"), ("tokens", "t")):
+        for board_key, board in (("commander", "c"), ("mainBoard", "m"), ("sideBoard", "s"), ("tokens", "t")):
             for card in d.get(board_key) or []:
                 sid = (card.get("identifiers") or {}).get("scryfallId")
                 stats["cards_total"] += 1
