@@ -49,6 +49,16 @@ def fetch_json(url: str):
     return json.loads(fetch(url))
 
 
+def parse_cards(body: bytes) -> list:
+    """Scryfall bulk files come as a JSON array or as JSON lines, maybe gzipped."""
+    if body[:2] == b"\x1f\x8b":
+        body = gzip.decompress(body)
+    text = body.lstrip()
+    if text[:1] == b"[":
+        return json.loads(text)
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
 def colors_str(cs) -> str:
     return "".join(c for c in COLOR_ORDER if c in (cs or []))
 
@@ -207,19 +217,16 @@ def main(argv=None) -> int:
     os.makedirs(a.out, exist_ok=True)
 
     if a.scryfall:
-        raw_cards = json.load(open(a.scryfall, "rb"))
+        raw_cards = parse_cards(open(a.scryfall, "rb").read())
     else:
         listing = fetch_json("https://api.scryfall.com/bulk-data")
         info = next((b for b in listing.get("data", []) if b.get("type") == "default_cards"), None)
-        if not info or "download_uri" not in info:
+        uri = (info or {}).get("jsonl_download_uri") or (info or {}).get("download_uri")
+        if not uri:
             print("Unexpected Scryfall bulk-data response:", json.dumps(listing)[:2000], file=sys.stderr)
             return 1
-        print("Scryfall bulk:", info["download_uri"], info.get("updated_at"), file=sys.stderr)
-        body = fetch(info["download_uri"])
-        if body[:2] == b"\x1f\x8b":
-            body = gzip.decompress(body)
-        raw_cards = json.loads(body)
-        del body
+        print("Scryfall bulk:", uri, info.get("updated_at"), file=sys.stderr)
+        raw_cards = parse_cards(fetch(uri))
     raw_sets = json.load(open(a.sets, "rb"))["data"] if a.sets else fetch_json(SCRYFALL_SETS)["data"]
     decks_tar = open(a.decks, "rb").read() if a.decks else fetch(MTGJSON_DECKS)
 
