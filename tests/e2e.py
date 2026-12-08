@@ -6,9 +6,13 @@ remote = {"sha": None, "content": None}
 puts = []
 def gh_route(route):
     req = route.request
+    if "bad" in (req.headers.get("authorization") or ""):
+        return route.fulfill(status=401, content_type="application/json", body='{"message":"Bad credentials"}')
+    if req.method == "GET" and not req.url.endswith("collection.json"):
+        return route.fulfill(status=200, content_type="application/json", body='{"full_name":"Softloop7/mtg-collection-data"}')
     if req.method == "GET":
         if remote["content"] is None:
-            return route.fulfill(status=404, body="{}")
+            return route.fulfill(status=404, content_type="application/json", body='{"message":"This repository is empty."}')
         return route.fulfill(status=200, content_type="application/json", body=json.dumps({"sha": remote["sha"], "content": base64.b64encode(remote["content"].encode()).decode()}))
     body = json.loads(req.post_data)
     remote["content"] = base64.b64decode(body["content"]).decode(); remote["sha"] = "sha%d" % len(puts)
@@ -54,7 +58,10 @@ try:
     pg.click(".pipchip[data-c=W]")
     pg.screenshot(path="/tmp/tests/s_collection.png")
     # Sync
-    pg.click("#tabs a[data-tab=settings]"); pg.fill("#stoken","github_pat_test"); pg.click("#ssave")
+    pg.click("#tabs a[data-tab=settings]"); pg.fill("#stoken","github_pat_bad"); pg.click("#ssave")
+    pg.wait_for_function("document.querySelector('#sync-badge').textContent.includes('problem')", timeout=10000)
+    print("bad token:", pg.get_attribute("#sync-badge","title"))
+    pg.fill("#stoken","github_pat_test"); pg.click("#ssave")
     pg.wait_for_function("document.querySelector('#sync-badge').textContent.includes('Synced')", timeout=10000)
     print("puts:", len(puts)); doc=json.loads(remote["content"]); print("remote entries:", len(doc["entries"]), "places:", [v["name"] for v in doc["places"].values()])
     pg.screenshot(path="/tmp/tests/s_settings.png")

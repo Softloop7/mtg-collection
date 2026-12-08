@@ -177,11 +177,31 @@ const Store = (() => {
       return res;
     }
 
+    // Turn a failed GitHub response into a message a person can act on.
+    async function explain(res, doing) {
+      let msg = "";
+      try { msg = (await res.json()).message || ""; } catch {}
+      const { repo } = cfg();
+      if (res.status === 401) return new Error("GitHub rejected the token. It may be mistyped or expired; make a new one in Settings.");
+      if (res.status === 403 && /rate limit/i.test(msg)) return new Error("GitHub rate limit reached; will retry shortly.");
+      if (res.status === 403 || (res.status === 404 && !/empty/i.test(msg)))
+        return new Error(`The token can't ${doing} ${repo}. Check it has access to that repo with Contents: Read and write.`);
+      return new Error(`GitHub said ${res.status} ${msg} while trying to ${doing} ${repo}.`);
+    }
+
     async function readRemote() {
       const { repo } = cfg();
       const res = await gh(`/repos/${repo}/contents/${SYNC_FILE}`);
-      if (res.status === 404) return { sha: null, state: null };
-      if (!res.ok) throw new Error(`GitHub said ${res.status} reading ${repo}`);
+      if (res.status === 404) {
+        const body = await res.clone().json().catch(() => ({}));
+        // A missing file (or an empty repo) just means nothing has synced yet.
+        if (/not found|empty/i.test(body.message || "")) {
+          const check = await gh(`/repos/${repo}`);
+          if (check.ok) return { sha: null, state: null };
+          throw await explain(check, "read");
+        }
+      }
+      if (!res.ok) throw await explain(res, "read");
       const meta = await res.json();
       let text;
       if (meta.content) {
@@ -189,7 +209,7 @@ const Store = (() => {
       } else {
         // Files over 1 MB come without content; fetch the blob instead.
         const blob = await gh(`/repos/${repo}/git/blobs/${meta.sha}`);
-        if (!blob.ok) throw new Error(`GitHub said ${blob.status} reading the collection`);
+        if (!blob.ok) throw await explain(blob, "read");
         text = b64decode((await blob.json()).content);
       }
       return { sha: meta.sha, state: JSON.parse(text) };
@@ -210,6 +230,7 @@ const Store = (() => {
     async function run() {
       const { token } = cfg();
       if (!token) { setStatus("off", "Sync not set up"); return; }
+      if (!/^[\w.-]+\/[\w.-]+$/.test(cfg().repo)) { setStatus("error", "Repo should look like Owner/name"); return; }
       if (!navigator.onLine) { setStatus("offline", "Offline: changes are saved on this device"); return; }
       if (running) { schedule(); return; }
       running = true;
@@ -231,8 +252,12 @@ const Store = (() => {
                 ...(remote.sha ? { sha: remote.sha } : {}),
               }),
             });
-            if (res.status === 409 || res.status === 422) continue; // changed meanwhile; retry
-            if (!res.ok) throw new Error(`GitHub said ${res.status} saving the collection`);
+            if (res.status === 409 || res.status === 422) {
+              const err = await explain(res, "write to");
+              if (/sha|match/i.test(err.message)) continue; // changed meanwhile; retry
+              throw err;
+            }
+            if (!res.ok) throw await explain(res, "write to");
           }
           // Keep anything changed on this device while the sync ran.
           state = merge(merged, state);
