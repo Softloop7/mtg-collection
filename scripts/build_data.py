@@ -31,7 +31,6 @@ import tarfile
 import urllib.request
 
 UA = "mtg-collection-builder/0.1 (personal collection tracker)"
-SCRYFALL_BULK = "https://api.scryfall.com/bulk-data/default-cards"
 SCRYFALL_SETS = "https://api.scryfall.com/sets"
 MTGJSON_DECKS = "https://mtgjson.com/api/v5/AllDeckFiles.tar.gz"
 
@@ -210,7 +209,11 @@ def main(argv=None) -> int:
     if a.scryfall:
         raw_cards = json.load(open(a.scryfall, "rb"))
     else:
-        info = fetch_json(SCRYFALL_BULK)
+        listing = fetch_json("https://api.scryfall.com/bulk-data")
+        info = next((b for b in listing.get("data", []) if b.get("type") == "default_cards"), None)
+        if not info or "download_uri" not in info:
+            print("Unexpected Scryfall bulk-data response:", json.dumps(listing)[:2000], file=sys.stderr)
+            return 1
         print("Scryfall bulk:", info["download_uri"], info.get("updated_at"), file=sys.stderr)
         body = fetch(info["download_uri"])
         if body[:2] == b"\x1f\x8b":
