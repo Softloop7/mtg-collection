@@ -239,6 +239,7 @@ def main(argv=None) -> int:
     in_product = {line[0] for p in products for line in p["cards"]}
     sld = [i for i, p in enumerate(printings) if p[2] in ("sld", "slc", "slu", "slp", "sle")]
     pstats["secret_lair_printings"] = len(sld)
+    pstats["secret_lair_drops_by_year"] = dict(sorted(collections.Counter((p["date"] or "????")[:4] for p in products if "secret lair" in p["type"].lower()).items()))
     pstats["secret_lair_printings_in_products"] = sum(1 for i in sld if i in in_product)
 
     sizes = {

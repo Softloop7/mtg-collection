@@ -366,8 +366,10 @@ function viewProducts() {
   view().innerHTML = `
     <div class="bar"><input id="pq" type="search" placeholder="Product, set or card name" value="${esc(st.q)}"></div>
     <div class="bar chips">${PRODUCT_GROUPS.map(([k, l]) => `<button class="chip ${st.group === k ? "on" : ""}" data-g="${k}">${l}</button>`).join("")}</div>
+    <div class="bar"><select id="pyear"></select><span id="pcount" class="muted small"></span></div>
     <ul id="plist" class="rows"></ul>`;
   const added = prefs.get("productsAdded", {});
+  let limit = 150;
   const render = () => {
     prefs.set("prod", st);
     const test = PRODUCT_GROUPS.find((g) => g[0] === st.group)[2];
@@ -378,14 +380,30 @@ function viewProducts() {
       if (fold(p.name).includes(q) || fold(setName(p.set)).includes(q) || p.set === q) return true;
       return q.length >= 4 && p.cards.some((l) => D.nameKey[D.printings[l[0]][P.CARD]].includes(q));
     });
-    $("#plist").innerHTML = res.slice(0, 200).map((p) => `<li><a class="row" href="#/product/${encodeURIComponent(p.id)}">
+    // Year picker, so older drops are one tap away.
+    const years = [...new Set(res.map((p) => (p.date || "").slice(0, 4)))].filter(Boolean).sort().reverse();
+    if (st.year && !years.includes(st.year)) st.year = "";
+    $("#pyear").innerHTML = `<option value="">All years</option>` + years.map((y) => `<option ${y === st.year ? "selected" : ""}>${y}</option>`).join("");
+    const shown = st.year ? res.filter((p) => (p.date || "").startsWith(st.year)) : res;
+    $("#pcount").textContent = `${shown.length} product${shown.length === 1 ? "" : "s"}`;
+    let lastYear = null;
+    $("#plist").innerHTML = shown.slice(0, limit).map((p) => {
+      const y = (p.date || "").slice(0, 4) || "Undated";
+      const head = y !== lastYear ? `<li class="yearhead">${y}</li>` : "";
+      lastYear = y;
+      return head + `<li><a class="row" href="#/product/${encodeURIComponent(p.id)}">
       <span class="main"><span class="name">${esc(p.name)}</span>
-      <span class="sub">${esc(p.type)} · ${esc(setName(p.set))} · ${esc((p.date || "").slice(0, 4))} · ${p.cards.reduce((n, l) => n + l[1], 0)} cards${added[p.id] ? ` · <b>added ×${added[p.id]}</b>` : ""}</span></span></a></li>`).join("") ||
+      <span class="sub">${esc(p.type)} · ${esc(setName(p.set))} · ${esc(p.date || "")} · ${p.cards.reduce((n, l) => n + l[1], 0)} cards${added[p.id] ? ` · <b>added ×${added[p.id]}</b>` : ""}</span></span></a></li>`;
+    }).join("") + (shown.length > limit ? `<li class="more"><button id="pmore">Show ${Math.min(150, shown.length - limit)} more (${shown.length - limit} left)</button></li>` : "") ||
       `<li class="empty">No products match.</li>`;
+    const more = $("#pmore");
+    if (more) more.onclick = () => { limit += 150; render(); };
   };
-  $("#pq").oninput = (e) => { st.q = e.target.value; render(); };
+  $("#pyear").onchange = (e) => { st.year = e.target.value; limit = 150; render(); };
+  $("#pq").oninput = (e) => { st.q = e.target.value; limit = 150; render(); };
   view().querySelectorAll(".chip").forEach((b) => (b.onclick = () => {
     st.group = b.dataset.g;
+    limit = 150;
     view().querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === b));
     render();
   }));
