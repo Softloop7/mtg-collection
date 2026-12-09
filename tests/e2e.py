@@ -123,3 +123,50 @@ try:
 finally:
     srv.kill()
 print("ERRORS2:", errors)
+
+# ---- Step 4: deck editing ----
+srv = subprocess.Popen(["python3","-m","http.server","8765","-d","/tmp/serve"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+time.sleep(1)
+errors=[]
+answers = []
+try:
+  with sync_playwright() as p:
+    b = p.chromium.launch(executable_path="/usr/bin/google-chrome")
+    ctx = b.new_context(viewport={"width":390,"height":844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    ctx.grant_permissions(["clipboard-read","clipboard-write"], origin="http://localhost:8765")
+    ctx.route("https://cards.scryfall.io/**", lambda r: r.fulfill(status=404, body=""))
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("dialog", lambda d: d.accept(answers.pop(0) if answers else ""))
+    pg.goto("http://localhost:8765/#/products"); pg.wait_for_selector("#plist .row")
+    pg.click("text=Lorehold Legacies"); pg.click("#padd"); pg.wait_for_timeout(200)
+    # two loose Sol Rings
+    pg.goto("http://localhost:8765/#/add"); pg.fill("#aq","sol ring"); pg.wait_for_selector("#alist .plus"); pg.click("#alist .plus"); pg.click("#alist .plus")
+    pg.goto("http://localhost:8765/#/locations"); pg.click("text=Lorehold Legacies"); pg.wait_for_selector(".deck-head")
+    print("deck head:", pg.inner_text(".deck-stats").replace("\n"," | "))
+    pg.fill("#dq","sol ring"); pg.wait_for_selector("#dsearch .plus"); print("search:", pg.inner_text("#dsearch .sub")); pg.click("#dsearch .plus"); pg.wait_for_timeout(100)
+    print("toast:", pg.inner_text("#toast")); print("search after:", pg.inner_text("#dsearch .sub"))
+    pg.fill("#dq","test creature 180"); pg.wait_for_selector("#dsearch .plus"); pg.click("#dsearch .plus"); pg.wait_for_timeout(100)
+    print("toast:", pg.inner_text("#toast")); pg.fill("#dq","")
+    print("count:", pg.inner_text(".deck-stats p >> nth=0"))
+    # remove a physical card
+    pg.click("li.row:has-text('Arcane Signet') [data-rm]"); pg.wait_for_timeout(100); print("toast:", pg.inner_text("#toast"))
+    # import
+    pg.click("#dimport"); pg.wait_for_selector("dialog.sheet[open]")
+    pg.fill("#imtext","Commander\n1 Path to Exile\n\nDeck\n1 Lightning Bolt (C21) 7\n2x Test Creature 150\n1 Sol Ring *F*\n1 Fake Card\n"); pg.dispatch_event("#imtext","input")
+    print("preview:", pg.inner_text("#imprev")); pg.click("dialog button.primary"); pg.wait_for_timeout(200)
+    print("import toast:", pg.inner_text("#toast"))
+    print("count:", pg.inner_text(".deck-stats p >> nth=0"))
+    pg.screenshot(path="/tmp/tests/s_deck.png", full_page=True)
+    pg.click("#dexport"); pg.wait_for_timeout(200)
+    clip = pg.evaluate("navigator.clipboard.readText()"); print("export head:", clip.splitlines()[:4], "lines:", len(clip.splitlines()))
+    # second deck wanting a card that lives in deck 1
+    pg.goto("http://localhost:8765/#/locations"); answers.append("Deck Two"); pg.click("#newdeck"); pg.wait_for_selector(".deck-head")
+    pg.fill("#dq","lightning bolt"); pg.wait_for_selector("#dsearch .plus"); print("search2:", pg.inner_text("#dsearch .sub")); pg.click("#dsearch .plus"); pg.fill("#dq",""); pg.wait_for_timeout(100)
+    print("row:", pg.inner_text("#dbody li").replace("\n"," | "))
+    pg.click("[data-steal]"); pg.wait_for_timeout(100); print("after take:", pg.inner_text("#dbody li").replace("\n"," | "))
+    pg.goto("http://localhost:8765/#/place/"+pg.evaluate("Object.entries(Store.state.places).find(([k,v])=>v.name==='Deck Two')[0]")+"/list"); pg.wait_for_selector("#pllist"); print("list view:", pg.inner_text("#plstats"))
+    b.close()
+finally:
+    srv.kill()
+print("ERRORS3:", errors)

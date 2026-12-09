@@ -442,7 +442,11 @@ function viewProduct(id) {
   };
   $("#padd").onclick = () => {
     let place = sel.value;
-    if (place === "__newdeck") place = Store.addPlace(p.name, "deck");
+    if (place === "__newdeck") {
+      place = Store.addPlace(p.name, "deck");
+      const cmd = p.cards.find((l) => l[3] === "c");
+      if (cmd) Store.updatePlace(place, { cmd: D.cards[D.printings[cmd[0]][P.CARD]].n });
+    }
     const undo = Store.addMany(productLines(p, place));
     const added = prefs.get("productsAdded", {});
     added[p.id] = (added[p.id] || 0) + 1;
@@ -467,15 +471,20 @@ function viewPlaces() {
   const pls = Store.places().sort((a, b) => (a[0] === Store.UNSORTED ? -1 : b[0] === Store.UNSORTED ? 1 : a[1].kind.localeCompare(b[1].kind) || a[1].name.localeCompare(b[1].name)));
   const KIND = { deck: "Deck", binder: "Binder", box: "Box" };
   view().innerHTML = `
-    <div class="bar"><button id="newplace" class="primary">New binder, deck or box</button></div>
+    <div class="bar"><button id="newdeck" class="primary">New deck</button><button id="newplace">New binder or box</button></div>
     <ul class="rows">${pls.map(([id, pl]) => `<li class="row">
       <a class="main" href="#/place/${encodeURIComponent(id)}"><span class="name">${esc(pl.name)}</span><span class="sub">${KIND[pl.kind] || pl.kind} · ${counts[id] || 0} cards</span></a>
       ${id === Store.UNSORTED ? "" : `<button class="link" data-rename="${esc(id)}">Rename</button>${counts[id] ? "" : `<button class="link danger" data-del="${esc(id)}">Delete</button>`}`}</li>`).join("")}</ul>
     <p class="pad-x muted small">Open a place to see its cards and move them somewhere else.</p>`;
+  $("#newdeck").onclick = () => {
+    const name = prompt("Deck name:");
+    if (!name || !name.trim()) return;
+    location.hash = "#/place/" + encodeURIComponent(Store.addPlace(name.trim(), "deck"));
+  };
   $("#newplace").onclick = () => {
     const name = prompt("Name:");
     if (!name || !name.trim()) return;
-    const kind = (prompt("Type: deck, binder or box?", "binder") || "binder").trim().toLowerCase();
+    const kind = (prompt("Type: binder or box?", "binder") || "binder").trim().toLowerCase();
     Store.addPlace(name.trim(), KIND[kind] ? kind : "binder");
     viewPlaces();
   };
@@ -751,7 +760,7 @@ function exportCsv() {
 // ---- Router ----------------------------------------------------------------
 let rerender = null;
 function route() {
-  const [, name, arg] = location.hash.split("/");
+  const [, name, arg, sub] = location.hash.split("/");
   window.scrollTo(0, 0);
   rerender = null;
   switch (name) {
@@ -760,7 +769,12 @@ function route() {
     case "product": viewProduct(decodeURIComponent(arg || "")); break;
     case "card": rerender = viewCard(+arg); break;
     case "locations": viewPlaces(); break;
-    case "place": rerender = viewPlace(decodeURIComponent(arg || "")); break;
+    case "place": {
+      const pid = decodeURIComponent(arg || "");
+      const pl = Store.state.places[pid];
+      rerender = pl && pl.kind === "deck" && sub !== "list" ? viewDeck(pid) : viewPlace(pid);
+      break;
+    }
     case "sets": viewSets(); break;
     case "set": rerender = viewSet(decodeURIComponent(arg || "")); break;
     case "settings": viewSettings(); break;
