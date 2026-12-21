@@ -1,7 +1,8 @@
 # Notes for Claude
 
 - Owner: Stephen. Personal MTG collection tracker; Claude maintains it end to end.
-- App is plain HTML/CSS/JS in `app/` with no build step. `store.js` holds the collection model and GitHub sync; `app.js` holds views and the router; `deck.js` holds deck editing (a deck is a place with kind "deck"; `w` = missing cards by name, `cmd` = commander name); `sw.js` handles offline caching.
-- The collection syncs to `collection.json` in the private repo `Softloop7/mtg-collection-data` (one entry per line). Entry key is `scryfallId|finish|place|condition`; merge is newest-`t`-wins per entry and per place.
-- Card data comes from `scripts/build_data.py`, which runs only in GitHub Actions (the Claude sandbox cannot reach Scryfall or MTGJSON).
+- App is plain HTML/CSS/JS in `app/` with no build step. `store.js` holds the collection model and GitHub sync; `app.js` holds views and the router; `deck.js` holds deck editing (a deck is a place with kind "deck"; `w` = missing cards by name, `cmd` = commander name); `wish.js` holds the wish list; `sw.js` handles offline caching.
+- The collection syncs to `collection.json` in the private repo `Softloop7/mtg-collection-data` (one entry per line). Entry key is `scryfallId|finish|place|condition`; merge is newest-`t`-wins per entry and per place. The wish list syncs separately to `wishlist.json` (items keyed by id, removals kept as `del:1`) so older app versions can't drop it.
+- Wish list prices: `scripts/wish_prices.py` and `.github/workflows/prices.yml` live in the data repo. A daily Action writes `prices.json` (TCGplayer market prices via Scryfall, with history) and opens a GitHub issue there when a card hits its target or drops 15%+ below its 30-day median. The app reads `prices.json` during sync. Test with `python3 tests/test_wish_prices.py` in the data repo.
+- Card data comes from `scripts/build_data.py`, which runs only in GitHub Actions (the Claude sandbox can reach api.scryfall.com but not MTGJSON).
 - Local test: `python3 tests/mkfixture.py /tmp/fx && cp -r app /tmp/serve && python3 scripts/build_data.py /tmp/serve/data --scryfall /tmp/fx/cards.json --sets /tmp/fx/sets.json --decks /tmp/fx/decks.tar.gz && python3 tests/e2e.py` (needs `pip install playwright` and Chrome at /usr/bin/google-chrome).

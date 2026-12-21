@@ -6,11 +6,18 @@
 // and computer) merge by keeping the newest version of each entry, so edits
 // made offline on either device survive a sync. An entry set to 0 stays as a
 // marker so the removal also syncs.
+//
+// The wish list is kept the same way (state.wish, one item per id, removals
+// kept as {del: 1}) but syncs to its own file, wishlist.json, so app versions
+// from before the wish list existed leave it alone. prices.json is written
+// daily by a GitHub Action in the data repo and only read here.
 "use strict";
 
 const Store = (() => {
   const DB_NAME = "mtg-collection";
   const SYNC_FILE = "collection.json";
+  const WISH_FILE = "wishlist.json";
+  const PRICE_FILE = "prices.json";
   let db = null;
 
   function openDb() {
@@ -45,10 +52,12 @@ const Store = (() => {
       format: 1,
       entries: {},
       places: { [UNSORTED]: { name: "Unsorted", kind: "box", t: 0 } },
+      wish: {},
     };
   }
 
   let state = emptyState();
+  let prices = null;           // contents of prices.json, if synced
   let dirty = false;           // changed since last successful sync
   let rev = 0;                 // bumps on every local change
   const listeners = new Set();
@@ -60,6 +69,8 @@ const Store = (() => {
     const saved = await kvGet("state");
     if (saved && saved.entries) state = saved;
     if (!state.places[UNSORTED]) state.places[UNSORTED] = { name: "Unsorted", kind: "box", t: 0 };
+    if (!state.wish) state.wish = {};
+    prices = (await kvGet("prices")) || null;
     dirty = !!(await kvGet("dirty"));
   }
 
@@ -155,6 +166,30 @@ const Store = (() => {
     changed();
   }
 
+  // ---- Wish list ----
+  // Item: {n: card name, p: scryfall id or absent for any printing, f: "any"|"n"|"f"|"e",
+  //        q: copies wanted, max: target price in USD or null, pr: 1 must/2 want/3 someday,
+  //        g: group label, note, t}
+  function setWish(id, fields) {
+    id = id || "w_" + now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const old = state.wish[id] && !state.wish[id].del ? state.wish[id] : { f: "any", q: 1, pr: 2 };
+    const w = { ...old, ...fields, t: now() };
+    delete w.del;
+    for (const k of Object.keys(w)) if (w[k] === undefined || w[k] === "") delete w[k];
+    state.wish[id] = w;
+    changed();
+    return id;
+  }
+  function removeWish(id) {
+    const w = state.wish[id];
+    if (!w) return null;
+    const before = { ...w };
+    state.wish[id] = { n: w.n, del: 1, t: now() };
+    changed();
+    return before;
+  }
+  const wishes = () => Object.entries(state.wish || {}).filter(([, w]) => !w.del);
+
   const entries = () => Object.entries(state.entries).filter(([, e]) => e.q > 0);
   const places = () => Object.entries(state.places).filter(([, p]) => !p.deleted);
 
@@ -167,6 +202,9 @@ const Store = (() => {
       }
       for (const [k, p] of Object.entries(src.places || {})) {
         if (!out.places[k] || p.t > out.places[k].t) out.places[k] = { ...p };
+      }
+      for (const [k, w] of Object.entries(src.wish || {})) {
+        if (!out.wish[k] || w.t > out.wish[k].t) out.wish[k] = { ...w };
       }
     }
     return out;
@@ -219,9 +257,9 @@ const Store = (() => {
       return new Error(`GitHub said ${res.status} ${msg} while trying to ${doing} ${repo}.`);
     }
 
-    async function readRemote() {
+    async function readRemote(file = SYNC_FILE) {
       const { repo } = cfg();
-      const res = await gh(`/repos/${repo}/contents/${SYNC_FILE}`);
+      const res = await gh(`/repos/${repo}/contents/${file}`);
       if (res.status === 404) {
         const body = await res.clone().json().catch(() => ({}));
         // A missing file (or an empty repo) just means nothing has synced yet.
@@ -257,6 +295,60 @@ const Store = (() => {
       return lines.join("\n") + "\n";
     }
 
+    function serializeWish(s) {
+      const lines = ["{", '"format":1,', '"items":{'];
+      const items = Object.entries(s.wish || {}).sort();
+      items.forEach(([k, v], i) => lines.push(`${JSON.stringify(k)}:${JSON.stringify(v)}${i < items.length - 1 ? "," : ""}`));
+      lines.push("}", "}");
+      return lines.join("\n") + "\n";
+    }
+
+    // Read, merge and (if anything differs) write one synced file. `pick`
+    // turns the file's contents into a partial state for merge().
+    async function syncFile(file, pick, serializeFn, message) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const remote = await readRemote(file);
+        const startRev = rev;
+        const remoteState = remote.state ? merge(emptyState(), pick(remote.state)) : null;
+        const merged = merge(remoteState || emptyState(), state);
+        const body = serializeFn(merged);
+        if (body !== (remoteState ? serializeFn(remoteState) : null)) {
+          const { repo } = cfg();
+          const res = await gh(`/repos/${repo}/contents/${file}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              message: message + deviceName(),
+              content: b64encode(body),
+              ...(remote.sha ? { sha: remote.sha } : {}),
+            }),
+          });
+          if (res.status === 409 || res.status === 422) {
+            const err = await explain(res, "write to");
+            if (/sha|match/i.test(err.message)) continue; // changed meanwhile; retry
+            throw err;
+          }
+          if (!res.ok) throw await explain(res, "write to");
+        }
+        // Keep anything changed on this device while the sync ran.
+        state = merge(merged, state);
+        return { startRev, pulled: !!remote.state };
+      }
+      throw new Error("The collection kept changing during sync; will retry");
+    }
+
+    // Prices are optional: a missing file or a failure just keeps the old ones.
+    async function readPrices() {
+      try {
+        const { repo } = cfg();
+        const res = await gh(`/repos/${repo}/contents/${PRICE_FILE}`, { headers: { Accept: "application/vnd.github.raw+json" } });
+        if (!res.ok) return;
+        const doc = await res.json();
+        if (!doc || !doc.items) return;
+        prices = doc;
+        await kvSet("prices", prices);
+      } catch {}
+    }
+
     async function run() {
       const { token } = cfg();
       if (!token) { setStatus("off", "Sync not set up"); return; }
@@ -266,39 +358,14 @@ const Store = (() => {
       running = true;
       setStatus("busy", "Syncing…");
       try {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const remote = await readRemote();
-          const startRev = rev;
-          const merged = remote.state ? merge(remote.state, state) : merge(emptyState(), state);
-          const body = serialize(merged);
-          const remoteBody = remote.state ? serialize(merge(emptyState(), remote.state)) : null;
-          if (body !== remoteBody) {
-            const { repo } = cfg();
-            const res = await gh(`/repos/${repo}/contents/${SYNC_FILE}`, {
-              method: "PUT",
-              body: JSON.stringify({
-                message: "Update collection from " + deviceName(),
-                content: b64encode(body),
-                ...(remote.sha ? { sha: remote.sha } : {}),
-              }),
-            });
-            if (res.status === 409 || res.status === 422) {
-              const err = await explain(res, "write to");
-              if (/sha|match/i.test(err.message)) continue; // changed meanwhile; retry
-              throw err;
-            }
-            if (!res.ok) throw await explain(res, "write to");
-          }
-          // Keep anything changed on this device while the sync ran.
-          state = merge(merged, state);
-          await kvSet("state", state);
-          if (startRev === rev) { dirty = false; await kvSet("dirty", false); }
-          localStorage.setItem("sync.last", new Date().toISOString());
-          setStatus("ok", "Synced");
-          if (remote.state) window.dispatchEvent(new Event("collection-synced"));
-          return;
-        }
-        throw new Error("The collection kept changing during sync; will retry");
+        const a = await syncFile(SYNC_FILE, (doc) => ({ places: doc.places, entries: doc.entries }), serialize, "Update collection from ");
+        const b = await syncFile(WISH_FILE, (doc) => ({ wish: doc.items }), serializeWish, "Update wish list from ");
+        await readPrices();
+        await kvSet("state", state);
+        if (Math.min(a.startRev, b.startRev) === rev) { dirty = false; await kvSet("dirty", false); }
+        localStorage.setItem("sync.last", new Date().toISOString());
+        setStatus("ok", "Synced");
+        window.dispatchEvent(new Event("collection-synced"));
       } catch (err) {
         setStatus("error", err.message || String(err));
       } finally {
@@ -325,7 +392,7 @@ const Store = (() => {
   })();
 
   return {
-    load, addMany, setQty, move, moveMany, removeCopies, addPlace, updatePlace, entries, places, merge,
+    load, addMany, setWish, removeWish, wishes, get prices() { return prices; }, setQty, move, moveMany, removeCopies, addPlace, updatePlace, entries, places, merge,
     get state() { return state; }, get dirty() { return dirty; },
     onChange: (fn) => listeners.add(fn), changed, UNSORTED, Sync, kvGet, kvSet, entryKey,
   };

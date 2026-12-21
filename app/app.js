@@ -304,6 +304,9 @@ function viewCard(ci) {
           <p class="cost big">${manaHtml(c.m)}</p>
           <p>${esc(c.t)}</p>
           <p class="owned">You own <b>${total}</b>${total ? ` across ${new Set(mine.map(([, e]) => e.p)).size} printing(s)` : ""}</p>
+          ${(() => { const wl = wishOfCard(ci); return wl
+            ? `<p><button class="link" id="cwish" data-id="${esc(wl[0])}">★ On your wish list${wl[1].max != null ? ` (target ${money(wl[1].max)})` : ""}</button></p>`
+            : `<p><button class="link" id="cwish">☆ Add to wish list</button></p>`; })()}
         </div>
       </div>
       ${mine.length ? `<h2>Your copies</h2><ul class="rows">${mine.map(([key, e]) => {
@@ -345,6 +348,11 @@ function viewCard(ci) {
       render();
     }));
     bindPlaceSelect($("#cplace"), (id) => { prefs.set("addPlace", id); render(); });
+    $("#cwish").onclick = (ev) => {
+      const id = ev.target.dataset.id || addWish(ci);
+      if (!ev.target.dataset.id) toast(`Added ${c.n} to your wish list`);
+      wishDialog(id, render);
+    };
     const allp = $("#allp");
     if (allp) allp.onclick = () => { view().dataset.all = "1"; render(); };
   };
@@ -796,6 +804,7 @@ function route() {
     case "sets": viewSets(); break;
     case "set": rerender = viewSet(decodeURIComponent(arg || "")); break;
     case "settings": viewSettings(); break;
+    case "wish": rerender = viewWish(); break;
     default: rerender = viewCollection();
   }
 }

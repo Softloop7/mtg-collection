@@ -4,10 +4,24 @@ srv = subprocess.Popen(["python3","-m","http.server","8765","-d","/tmp/serve"],s
 time.sleep(1)
 remote = {"sha": None, "content": None}
 puts = []
+others = {}
+other_puts = []
 def gh_route(route):
     req = route.request
     if "bad" in (req.headers.get("authorization") or ""):
         return route.fulfill(status=401, content_type="application/json", body='{"message":"Bad credentials"}')
+    fname = req.url.split("?")[0].rsplit("/contents/", 1)[-1] if "/contents/" in req.url else None
+    if fname and fname != "collection.json":
+        # wishlist.json / prices.json kept in `others`
+        if req.method == "GET":
+            if fname not in others:
+                return route.fulfill(status=404, content_type="application/json", body='{"message":"Not Found"}')
+            if "raw" in (req.headers.get("accept") or ""):
+                return route.fulfill(status=200, content_type="application/json", body=others[fname])
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"sha": "o" + str(len(others[fname])), "content": base64.b64encode(others[fname].encode()).decode()}))
+        body = json.loads(req.post_data)
+        others[fname] = base64.b64decode(body["content"]).decode(); other_puts.append(fname)
+        return route.fulfill(status=200, content_type="application/json", body="{}")
     if req.method == "GET" and not req.url.endswith("collection.json"):
         return route.fulfill(status=200, content_type="application/json", body='{"full_name":"Softloop7/mtg-collection-data"}')
     if req.method == "GET":
@@ -170,3 +184,72 @@ try:
 finally:
     srv.kill()
 print("ERRORS3:", errors)
+
+# ---- Wish list ----
+srv = subprocess.Popen(["python3","-m","http.server","8765","-d","/tmp/serve"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+time.sleep(1)
+errors=[]
+answers = []
+remote = {"sha": None, "content": None}; puts.clear(); others.clear(); other_puts.clear()
+try:
+  with sync_playwright() as p:
+    b = p.chromium.launch(executable_path="/usr/bin/google-chrome")
+    ctx = b.new_context(viewport={"width":390,"height":844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    ctx.grant_permissions(["clipboard-read","clipboard-write"], origin="http://localhost:8765")
+    ctx.route("https://api.github.com/**", gh_route)
+    ctx.route("https://cards.scryfall.io/**", lambda r: r.fulfill(status=404, body=""))
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("dialog", lambda d: d.accept(answers.pop(0) if answers else ""))
+    pg.goto("http://localhost:8765/#/wish"); pg.wait_for_selector("#wbody")
+    assert "empty" in pg.inner_text("#wbody")
+    # add two cards from search
+    pg.fill("#wq", "sol ring"); pg.wait_for_selector("#wsearch .plus"); pg.click("#wsearch .plus")
+    pg.fill("#wq", "counterspell"); pg.wait_for_selector("#wsearch .plus"); pg.click("#wsearch .plus")
+    print("wish rows:", pg.inner_text("#wbody").replace("\n"," | "))
+    # edit Counterspell: foil, 2 copies, target 3.50, must have, group
+    pg.click(".row.wish:has-text('Counterspell')"); pg.wait_for_selector("dialog.wishdlg[open]")
+    pg.select_option("#wf","f"); pg.fill("#wqn","2"); pg.fill("#wmax","3.5"); pg.select_option("#wpr","1"); pg.fill("#wg","Bling")
+    pg.click("#wok"); pg.wait_for_timeout(100)
+    w = pg.evaluate("Store.wishes()"); print("wishes:", [(x[1]["n"], x[1].get("f"), x[1].get("q"), x[1].get("max"), x[1].get("pr"), x[1].get("g")) for x in w])
+    assert any(x[1]["n"]=="Counterspell" and x[1]["f"]=="f" and x[1]["max"]==3.5 and x[1]["q"]==2 and x[1]["pr"]==1 for x in w)
+    # card page button
+    pg.goto("http://localhost:8765/#/add"); pg.fill("#aq","lightning bolt"); pg.wait_for_selector("#alist .main"); pg.click("#alist .main"); pg.wait_for_selector("#cwish")
+    print("card btn:", pg.inner_text("#cwish")); pg.click("#cwish"); pg.wait_for_selector("dialog.wishdlg[open]")
+    pg.fill("#wmax","1"); pg.click("#wok"); pg.wait_for_timeout(100); print("card btn after:", pg.inner_text("#cwish"))
+    # sync with prices from the daily job
+    ids = {x[1]["n"]: x[0] for x in pg.evaluate("Store.wishes()")}
+    others["prices.json"] = json.dumps({"updated":"2026-12-21","items":{
+        ids["Counterspell"]: {"n":"Counterspell","usd":2.99,"set":"m10","num":"5","f":"f","buy":"https://www.tcgplayer.com/product/1","typ":4.0,"low":2.99,"deal":"at or under your $3.50 target"},
+        ids["Sol Ring"]: {"n":"Sol Ring","usd":1.25,"set":"c21","num":"1","f":"n","typ":1.3,"low":1.1,"deal":""}}})
+    pg.goto("http://localhost:8765/#/settings"); pg.fill("#stoken","github_pat_test"); pg.click("#ssave")
+    pg.wait_for_function("document.querySelector('#sync-badge').textContent.includes('Synced')", timeout=10000)
+    wl = json.loads(others["wishlist.json"]); print("remote wishlist items:", sorted(v["n"] for v in wl["items"].values()), "puts:", other_puts)
+    assert len(wl["items"]) == 3
+    pg.goto("http://localhost:8765/#/wish"); pg.wait_for_selector(".row.wish")
+    print("stats:", pg.inner_text("#wstats"))
+    print("rows:", pg.inner_text("#wbody").replace("\n"," | "))
+    assert "1 deal" in pg.inner_text("#wstats") and "$2.99" in pg.inner_text("#wbody")
+    pg.screenshot(path="/tmp/tests/s_wish.png", full_page=True)
+    pg.select_option("#wsort","group"); pg.wait_for_timeout(100); print("by group:", [h.inner_text() for h in pg.query_selector_all("#wbody h2")])
+    pg.click(".row.wish:has-text('Counterspell')"); pg.wait_for_selector("dialog.wishdlg[open]"); pg.screenshot(path="/tmp/tests/s_wishdlg.png")
+    pg.click("dialog.wishdlg button[value=cancel]")
+    pg.click("#wcopy"); pg.wait_for_timeout(200); print("copied:", pg.evaluate("navigator.clipboard.readText()").splitlines())
+    # remove + undo, then another device deletes an item remotely
+    pg.click(".row.wish:has-text('Sol Ring')"); pg.wait_for_selector("dialog.wishdlg[open]"); pg.click("dialog.wishdlg button[value=remove]"); pg.wait_for_timeout(100)
+    print("after remove:", len(pg.query_selector_all(".row.wish")), pg.inner_text("#toast"))
+    pg.click("#toast button"); pg.wait_for_timeout(100); print("after undo:", len(pg.query_selector_all(".row.wish")))
+    wl = json.loads(others["wishlist.json"]); k = ids["Lightning Bolt"]; wl["items"][k] = {"n":"Lightning Bolt","del":1,"t":int(time.time()*1000)+60000}
+    others["wishlist.json"] = json.dumps(wl)
+    pg.evaluate("Store.Sync.run()"); pg.wait_for_timeout(1500)
+    print("after remote delete:", sorted(x[1]["n"] for x in pg.evaluate("Store.wishes()")))
+    assert "Lightning Bolt" not in [x[1]["n"] for x in pg.evaluate("Store.wishes()")]
+    # deck needs show up
+    answers.append("Wish Deck"); pg.goto("http://localhost:8765/#/locations"); pg.click("#newdeck"); pg.wait_for_selector(".deck-head")
+    pg.fill("#dq","dark ritual"); pg.wait_for_selector("#dsearch .plus"); pg.click("#dsearch .plus"); pg.wait_for_timeout(100)
+    pg.goto("http://localhost:8765/#/wish"); pg.wait_for_selector(".row.wish")
+    print("deck needs:", [h.inner_text() for h in pg.query_selector_all("#wbody h2")][-1], "|", pg.inner_text("#wbody ul:last-child").replace("\n"," | "))
+    b.close()
+finally:
+    srv.kill()
+print("ERRORS4:", [e for e in errors if "404" not in e])
